@@ -6,7 +6,7 @@
 import { esNumero, esEntero, esFechaISO, esUno } from '../../shared/lib/validacion.js';
 import { redondearA } from '../../shared/lib/numeros.js';
 import { analizarIdSesion, idSesion, validarCierre, validarRutinaSuelta, errorDeSuperseries, INCREMENTOS_KG, PERSONAS_IDS, MAX_SERIES, LETRAS_SUPERSERIE } from './esquema.js';
-import { sumarDias } from '../../shared/lib/fechas.js';
+import { sumarDias, diaSemana } from '../../shared/lib/fechas.js';
 import { cerrarDiasPasados, congelarSesion, planDelDia, crearSesionSinIniciar } from './sesiones.js';
 
 /* ---------- utilidades internas ---------- */
@@ -75,15 +75,22 @@ export function alAbrir(datos, _payload, ctx) {
   return { ...limpio, sesiones: { ...limpio.sesiones, ...r.sesiones }, control: { ...limpio.control, generadoHasta: r.generadoHasta } };
 }
 
-/** { fecha, personaId }: crea la sesión en curso con copia congelada del día de rutina ACTUAL. */
-export function iniciarSesion(datos, { fecha, personaId }, ctx) {
+/**
+ * { fecha, personaId, diaRutinaId? }: crea la sesión en curso con copia congelada del día de rutina ACTUAL.
+ * v2: con `diaRutinaId` se entrena otro día de la rutina en esta fecha (p. ej. la rutina del jueves un viernes, o un miércoles
+ * de descanso). Sin él, la del día de la semana como antes.
+ */
+export function iniciarSesion(datos, { fecha, personaId, diaRutinaId }, ctx) {
   exigirFecha(fecha);
   exigirPersona(personaId);
   if (fecha > ctx.hoy) throw new Error('No se puede iniciar una sesión de un día futuro.');
+  if (diaRutinaId !== undefined && diaRutinaId !== null && (typeof diaRutinaId !== 'string' || !datos.rutina.dias.some((d) => d.id === diaRutinaId))) {
+    throw new Error('Esa rutina ya no existe.');
+  }
   const actual = datos.sesiones[idSesion(fecha, personaId)];
   if (actual && actual.estado === 'en-curso') return datos;
   if (actual && actual.estado === 'completada') throw new Error('Esa sesión ya está completada.');
-  return conSesion(datos, congelarSesion(datos, fecha, personaId, ctx));
+  return conSesion(datos, congelarSesion(datos, fecha, personaId, ctx, diaRutinaId ?? null));
 }
 
 function validarCampoSerie(e, p) {
@@ -210,7 +217,14 @@ export function descartarSesion(datos, p, ctx) {
   if (hayAvance) throw new Error('La sesión ya tiene series o cardio registrados: termínela en lugar de descartarla.');
   const { [ses.id]: _quitada, ...resto } = datos.sesiones;
   if (ses.fecha < ctx.hoy) {
-    const dia = datos.rutina.dias.find((d) => d.id === ses.diaRutinaId) ?? { id: ses.diaRutinaId, nombre: ses.nombreDia };
+    const propio = datos.rutina.dias.find((d) => d.id === ses.diaRutinaId) ?? null;
+    // v2: una rutina MOVIDA (de otro día de la semana) que se descarta no deja "no realizado" con esa rutina en esta fecha:
+    // queda lo programado para esta fecha (o nada si era día de descanso).
+    if (propio && propio.diaSemana !== diaSemana(ses.fecha)) {
+      const programado = planDelDia(datos.rutina, ses.fecha);
+      return { ...datos, sesiones: programado ? { ...resto, [ses.id]: crearSesionSinIniciar(ses.fecha, ses.personaId, programado) } : resto };
+    }
+    const dia = propio ?? { id: ses.diaRutinaId, nombre: ses.nombreDia };
     return { ...datos, sesiones: { ...resto, [ses.id]: crearSesionSinIniciar(ses.fecha, ses.personaId, dia) } };
   }
   return { ...datos, sesiones: resto };

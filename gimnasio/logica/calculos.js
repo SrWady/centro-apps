@@ -150,9 +150,11 @@ const PROGRAMADOS = new Set(['pendiente', 'en-curso', 'completada', 'perdida']);
 
 /** Resumen de un día para una persona (estado, series, cardio, volumen). */
 export function resumenDia(datos, fecha, personaId, hoy) {
-  const { estado, sesion, dia } = estadoDelDia(datos, fecha, personaId, hoy);
+  const { estado, sesion, dia, movidaA } = estadoDelDia(datos, fecha, personaId, hoy);
+  // v2: un día 'movida' (su rutina se hizo en otra fecha de la semana) NO cuenta como programado: la sesión cuenta en la fecha
+  // en que se hizo, así la adherencia no castiga cambiar de día.
   const base = {
-    fecha, personaId, estado, sesion, programada: PROGRAMADOS.has(estado), nombreDia: sesion?.nombreDia ?? dia?.nombre ?? '',
+    fecha, personaId, estado, sesion, movidaA: movidaA ?? null, programada: PROGRAMADOS.has(estado), nombreDia: sesion?.nombreDia ?? dia?.nombre ?? '',
     seriesHechas: 0, seriesPlan: 0, cardioMin: 0, cardioPlanMin: 0, volumen: 0, duracionMin: null,
   };
   if (sesion && (estado === 'completada' || estado === 'en-curso')) {

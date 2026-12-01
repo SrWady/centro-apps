@@ -3,7 +3,7 @@
  * Hoy y el futuro se DERIVAN de la rutina; solo se guarda una sesión al iniciarla (copia congelada) o al cerrar
  * un día no iniciado. Ver docs/ESQUEMA-GIMNASIO.md §5–§6.
  */
-import { diaSemana, sumarDias, diferenciaDias, rangoFechas } from '../../shared/lib/fechas.js';
+import { diaSemana, sumarDias, diferenciaDias, rangoFechas, inicioSemana, diasDeSemana } from '../../shared/lib/fechas.js';
 import { idSesion, PERSONAS_IDS } from './esquema.js';
 
 export { idSesion };
@@ -14,6 +14,26 @@ export const TOPE_DIAS_CIERRE = 370;
 export function planDelDia(rutina, fecha) {
   const dow = diaSemana(fecha);
   return rutina.dias.find((d) => d.diaSemana === dow) ?? null;
+}
+
+/** Día de la rutina por id, o null. */
+export function diaPorId(rutina, diaId) {
+  return rutina.dias.find((d) => d.id === diaId) ?? null;
+}
+
+/**
+ * Rutina movida (v2): sesión INICIADA (en curso o completada) de la persona, en la MISMA semana lun–dom que `fecha` pero en otra
+ * fecha, hecha con el día de rutina `diaId`. Así, si la rutina del jueves se entrenó el miércoles o el viernes, el jueves no queda
+ * como "no realizado" sino como "movido". → sesión o null.
+ */
+export function sesionMovida(datos, fecha, personaId, diaId) {
+  if (!diaId) return null;
+  for (const f of diasDeSemana(inicioSemana(fecha))) {
+    if (f === fecha) continue;
+    const s = datos.sesiones[idSesion(f, personaId)];
+    if (s && (s.estado === 'en-curso' || s.estado === 'completada') && s.diaRutinaId === diaId) return s;
+  }
+  return null;
 }
 
 /** Ejercicio de la rutina con el ajuste de esa persona aplicado (series, reps, RIR, descanso, nota). */
@@ -82,9 +102,10 @@ function copiarCardioPlan(c) {
  * Sesión 'en-curso' con la copia CONGELADA del día de rutina actual, combinada con el ajuste de la persona y con las
  * series precargadas con los valores sugeridos (§6). Lanza Error si ese día no tiene rutina.
  */
-export function congelarSesion(datos, fecha, personaId, ctx) {
-  const dia = planDelDia(datos.rutina, fecha);
-  if (!dia) throw new Error('Ese día no tiene rutina programada.');
+export function congelarSesion(datos, fecha, personaId, ctx, diaRutinaId = null) {
+  // v2: con `diaRutinaId` se entrena cualquier día de la rutina en esta fecha (p. ej. la del jueves un viernes o un miércoles).
+  const dia = diaRutinaId ? diaPorId(datos.rutina, diaRutinaId) : planDelDia(datos.rutina, fecha);
+  if (!dia) throw new Error(diaRutinaId ? 'Esa rutina ya no existe.' : 'Ese día no tiene rutina programada.');
   const ejercicios = dia.ejercicios.map((e) => {
     const ef = ejercicioEfectivo(e, personaId);
     const previa = sesionAnterior(datos, personaId, ef.id, fecha);
@@ -109,8 +130,9 @@ export function crearSesionSinIniciar(fecha, personaId, dia) {
 
 /**
  * Estado derivado de un día para una persona.
- * → { estado: 'pendiente'|'en-curso'|'completada'|'perdida'|'descanso'|'previo', sesion, dia }
- *   (previo = antes de la fecha de inicio de uso; descanso = sin rutina ese día de la semana o día pasado sin registro).
+ * → { estado: 'pendiente'|'en-curso'|'completada'|'perdida'|'movida'|'descanso'|'previo', sesion, dia, movidaA? }
+ *   (previo = antes de la fecha de inicio de uso; descanso = sin rutina ese día de la semana o día pasado sin registro;
+ *   movida = la rutina de ese día se entrenó en otra fecha de la misma semana: `movidaA` es esa sesión).
  */
 export function estadoDelDia(datos, fecha, personaId, hoy) {
   const registro = datos.sesiones[idSesion(fecha, personaId)] ?? null;
@@ -119,13 +141,18 @@ export function estadoDelDia(datos, fecha, personaId, hoy) {
   if (sesion) {
     if (sesion.estado === 'completada') return { estado: 'completada', sesion, dia: null };
     if (sesion.estado === 'en-curso') return { estado: 'en-curso', sesion, dia: null };
-    return { estado: 'perdida', sesion, dia: datos.rutina.dias.find((d) => d.id === sesion.diaRutinaId) ?? null };
+    const diaPerdido = datos.rutina.dias.find((d) => d.id === sesion.diaRutinaId) ?? null;
+    const movidaA = sesionMovida(datos, fecha, personaId, sesion.diaRutinaId);
+    if (movidaA) return { estado: 'movida', sesion: null, dia: diaPerdido, movidaA };
+    return { estado: 'perdida', sesion, dia: diaPerdido };
   }
   const dia = planDelDia(datos.rutina, fecha);
   if (fecha < datos.ajustes.fechaInicio) return { estado: 'previo', sesion: null, dia: null };
   if (!dia) return { estado: 'descanso', sesion: null, dia: null };
   // Un día PASADO sin registro no estaba programado cuando se cerró (la rutina cambió después): no se reescribe el historial.
   if (fecha < hoy) return { estado: 'descanso', sesion: null, dia: null };
+  const movidaA = sesionMovida(datos, fecha, personaId, dia.id);
+  if (movidaA) return { estado: 'movida', sesion: null, dia, movidaA };
   return { estado: 'pendiente', sesion: null, dia };
 }
 
