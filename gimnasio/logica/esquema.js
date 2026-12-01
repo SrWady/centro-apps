@@ -275,7 +275,7 @@ function validarCierreInterno(ctx, ruta, c) {
 
 const CAMPOS_SESION = [
   'id', 'fecha', 'personaId', 'estado', 'diaRutinaId', 'nombreDia', 'rutinaVersion', 'iniciadaEn', 'ultimaActividadEn',
-  'finalizadaEn', 'calentamiento', 'ejercicios', 'cardioPlan', 'cardio', 'cierre',
+  'finalizadaEn', 'calentamiento', 'ejercicios', 'cardioPlan', 'cardio', 'cierre', 'cierreAnterior',
 ];
 
 function validarSesion(ctx, ruta, clave, s) {
@@ -320,7 +320,10 @@ function validarSesion(ctx, ruta, clave, s) {
   else {
     if (c.cierre !== null && c.cierre !== undefined) ctx.error(`${ruta}.cierre`, 'Solo una sesión completada tiene cierre.');
     salida.cierre = null;
+    // v3: sesión completada que se reabrió para corregirla: guarda el cierre que tenía (se propone al volver a terminarla).
+    if (c.cierreAnterior !== null && c.cierreAnterior !== undefined) salida.cierreAnterior = validarCierreInterno(ctx, `${ruta}.cierreAnterior`, c.cierreAnterior);
   }
+  if (c.estado === 'completada' && c.cierreAnterior !== null && c.cierreAnterior !== undefined) ctx.error(`${ruta}.cierreAnterior`, 'Solo una sesión reabierta guarda el cierre anterior.');
   return salida;
 }
 

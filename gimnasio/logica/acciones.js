@@ -79,6 +79,7 @@ export function alAbrir(datos, _payload, ctx) {
  * { fecha, personaId, diaRutinaId? }: crea la sesión en curso con copia congelada del día de rutina ACTUAL.
  * v2: con `diaRutinaId` se entrena otro día de la rutina en esta fecha (p. ej. la rutina del jueves un viernes, o un miércoles
  * de descanso). Sin él, la del día de la semana como antes.
+ * v3: también sirve para registrar DESPUÉS un día pasado (no realizado o de descanso) en el que sí se entrenó (se olvidó el celular).
  */
 export function iniciarSesion(datos, { fecha, personaId, diaRutinaId }, ctx) {
   exigirFecha(fecha);
@@ -202,17 +203,36 @@ export function registrarCardio(datos, p, ctx) {
   return conSesion(datos, tocar({ ...ses, cardio }, ctx));
 }
 
-/** { sesionId, cierre }: pasa a 'completada' (solo lectura desde aquí). */
+/** { sesionId, cierre }: pasa a 'completada' (solo lectura hasta que se reabra para corregirla, v3). */
 export function finalizarSesion(datos, p, ctx) {
   const ses = exigirSesionEnCurso(datos, p.sesionId);
   const v = validarCierre(p.cierre);
   if (!v.ok) throw new Error(v.errores[0].mensaje);
-  return conSesion(datos, { ...ses, estado: 'completada', ultimaActividadEn: ses.ultimaActividadEn, finalizadaEn: ctx.ahora, cierre: v.cierre });
+  const { cierreAnterior: _c, ...resto } = ses;
+  return conSesion(datos, { ...resto, estado: 'completada', ultimaActividadEn: ses.ultimaActividadEn, finalizadaEn: ctx.ahora, cierre: v.cierre });
+}
+
+/**
+ * v3 { sesionId }: reabre una sesión COMPLETADA para corregir series, cardio o cierre (p. ej. se olvidó el celular y se anotó
+ * después, o algo quedó mal). Vuelve a 'en-curso' y guarda su cierre en `cierreAnterior` para proponerlo al terminar de nuevo.
+ */
+export function reabrirSesion(datos, p, ctx) {
+  const ses = datos.sesiones[p.sesionId];
+  if (!ses || ses.estado !== 'completada') throw new Error('Solo se puede corregir una sesión completada.');
+  return conSesion(datos, { ...ses, estado: 'en-curso', finalizadaEn: null, cierre: null, cierreAnterior: ses.cierre, ultimaActividadEn: ctx.ahora });
+}
+
+/** v3 { sesionId }: deja una sesión reabierta como estaba (vuelve a 'completada' con su cierre anterior). */
+export function terminarCorreccion(datos, p, ctx) {
+  const ses = exigirSesionEnCurso(datos, p.sesionId);
+  if (!ses.cierreAnterior) throw new Error('Esa sesión no se está corrigiendo.');
+  return finalizarSesion(datos, { sesionId: ses.id, cierre: ses.cierreAnterior }, ctx);
 }
 
 /** { sesionId }: descarta una sesión en curso sin ninguna serie hecha ni cardio (si es de un día pasado vuelve a 'sin-iniciar'). */
 export function descartarSesion(datos, p, ctx) {
   const ses = exigirSesionEnCurso(datos, p.sesionId);
+  if (ses.cierreAnterior) throw new Error('Es una sesión que se está corrigiendo: termínela en lugar de descartarla.');
   const hayAvance = ses.ejercicios.some((e) => e.series.some((s) => s.ok)) || (ses.cardio && ses.cardio.ok);
   if (hayAvance) throw new Error('La sesión ya tiene series o cardio registrados: termínela en lugar de descartarla.');
   const { [ses.id]: _quitada, ...resto } = datos.sesiones;
