@@ -6,10 +6,12 @@
  * Reglas de producto: la sesión completada es de solo lectura. v2: HOY se puede entrenar cualquier día de la rutina (p. ej. la del
  * jueves un viernes o un miércoles): se elige con los chips "Rutina de hoy" (parámetro `rutina` de la dirección) y la sesión queda
  * registrada en la fecha en que se hizo; el día original de esa semana pasa a "movido".
+ * v3: un día PASADO (no realizado o de descanso) se puede registrar después con cualquier rutina (se olvidó el celular), y una
+ * sesión completada se puede reabrir para corregirla ("Corregir sesión"). En esos registros no corre el descanso entre series.
  * Los temporizadores se calculan desde marcas de tiempo (iOS suspende setInterval) y mueren en desmontar().
  */
 import { h, vaciar } from '../../shared/lib/dom.js';
-import { diasDeSemana, inicioSemana, formatearFecha, sumarDias, partes } from '../../shared/lib/fechas.js';
+import { diasDeSemana, inicioSemana, formatearFecha, sumarDias, partes, fechaLocalDe } from '../../shared/lib/fechas.js';
 import { formatearNumero, formatearKg } from '../../shared/lib/numeros.js';
 import { icono } from '../../shared/ui/icono.js';
 import { anillo } from '../../shared/ui/graficos.js';
@@ -19,6 +21,7 @@ import { mostrarAviso } from '../../shared/ui/aviso.js';
 import { confirmar } from '../../shared/ui/hoja.js';
 import {
   iniciarSesion, actualizarSerie, aplicarSugerencia, agregarSerie, quitarUltimaSerie, registrarCardio, descartarSesion,
+  reabrirSesion, terminarCorreccion,
 } from '../logica/acciones.js';
 import {
   estadoDelDia, ejercicioEfectivo, sesionAnterior, primerPendiente, siguienteFoco, descansoTrasSerie, planDelDia, grupoSuperserie, consejoDeEjercicio, serieValida,
@@ -119,6 +122,28 @@ export function montar(raiz, ctx) {
     const d = tienda.datos(); // null un instante cuando otra pestaña dejó los datos ilegibles (N-01): la app se recarga enseguida
     const s = d ? d.sesiones[idSesion] : null;
     return s && s.estado !== 'sin-iniciar' ? s : null;
+  }
+
+  /** v3: sesión que se está anotando después (día pasado) o corrigiendo: no se cronometra el descanso entre series. */
+  function esRegistroDiferido(ses) {
+    return !!ses && (!!ses.cierreAnterior || fechaLocalDe(Date.parse(ses.iniciadaEn)) > ses.fecha);
+  }
+
+  /** v3: un día pasado (desde la fecha de inicio) que se puede registrar después. */
+  function esPasadoRegistrable(datos) {
+    return fecha < hoy() && fecha >= datos.ajustes.fechaInicio;
+  }
+
+  async function corregir(ses) {
+    const ok = await confirmar({ titulo: '¿Corregir esta sesión?', mensaje: 'Se reabre para cambiar series, cardio o el cierre. Al terminar se guarda de nuevo con la misma fecha.', confirmar: 'Corregir' });
+    if (!ok) return;
+    if (ejecutar(ctx, reabrirSesion, { sesionId: ses.id }).ok) { haptic('select'); raiz.scrollTop = 0; }
+  }
+
+  function sinCambios(ses) {
+    vaciarBorradores();
+    guardarPendientes();
+    if (ejecutar(ctx, terminarCorreccion, { sesionId: ses.id }).ok) { descansos.quitar(ses.id); haptic('success'); }
   }
 
   function claveSerie(ejercicioId, indice) { return `${ejercicioId}:${indice}`; }
@@ -241,7 +266,7 @@ export function montar(raiz, ctx) {
     for (const x of nuevos) prefs.marcarCelebrado(`${ses2.id}:${x.ejercicioId}`); // R1-09a / N-02: una vez por ejercicio y sesión, también tras recargar
     foco = siguienteFoco(ses2, e.id, i);
     const descanso = descansoTrasSerie(ses2, e.id, i);
-    if (descanso > 0 && foco) iniciarDescanso(descanso, `Descanso · ${e.nombre} (${textoDescanso(descanso)})`, ses2.id);
+    if (descanso > 0 && foco && !esRegistroDiferido(ses2)) iniciarDescanso(descanso, `Descanso · ${e.nombre} (${textoDescanso(descanso)})`, ses2.id);
     else descansos.quitar(ses2.id); // solo el de ESTA persona (R2G-02)
     render();
     enfocarCompletar();
@@ -675,7 +700,12 @@ export function montar(raiz, ctx) {
     const records = recordsDeSesion(datos, ses);
     tiempoEl = h('span', { class: 'kpi__v' }, textoCronometro(Math.max(0, Math.floor((reloj.ahora() - Date.parse(ses.iniciadaEn)) / 1000))));
     const nodos = [];
-    if (ses.fecha < hoy()) {
+    if (ses.cierreAnterior) {
+      nodos.push(callout({ tipo: 'accent', icon: 'info', titulo: `Corrigiendo la sesión del ${formatearFecha(ses.fecha, 'dia-mes')}`, texto: 'Cambia lo que haga falta (marca o desmarca series, pesos, cardio) y toca "Guardar corrección".',
+        hijos: [h('br'), h('button', { class: 'btn btn--secondary btn--sm', type: 'button', style: { marginTop: 'var(--sp-2)' }, dataset: { sinCambios: '' }, on: { click: () => sinCambios(ses) } }, 'Dejarla como estaba')] }));
+    } else if (esRegistroDiferido(ses)) {
+      nodos.push(callout({ tipo: 'accent', icon: 'calendar', titulo: `Registro del ${formatearFecha(ses.fecha, 'corta')}`, texto: 'Anota lo que hiciste ese día: queda guardado con esa fecha. Aquí no corre el descanso entre series.' }));
+    } else if (ses.fecha < hoy()) {
       nodos.push(callout({ tipo: 'warn', icon: 'alert', titulo: `Sesión sin terminar del ${formatearFecha(ses.fecha, 'dia-mes')}`, texto: 'Puede finalizarla ahora; queda registrada con su fecha original.' }));
     }
     const pantalla = prefs.obtener().pantalla
@@ -704,8 +734,8 @@ export function montar(raiz, ctx) {
     const card = tarjetaCardio(ses, true);
     if (card) nodos.push(card);
     if (hechas === total && total > 0) nodos.push(callout({ tipo: 'ok', icon: 'trophy', titulo: '¡Todas las series hechas!', texto: 'Registre el cardio y termine la sesión.' }));
-    nodos.push(h('button', { class: 'btn btn--block btn--lg', type: 'button', dataset: { terminarSesion: '' }, on: { click: () => { vaciarBorradores(); const sesCierre = sesionActual(); abrirCierre({ ctx, ses: sesCierre, alTerminar: () => { descansos.quitar(sesCierre.id); haptic('success'); render(); raiz.scrollTop = 0; } }); } } }, icono('check'), ' Terminar sesión'));
-    if (hechas === 0 && !(ses.cardio && ses.cardio.ok)) nodos.push(h('button', { class: 'btn btn--ghost btn--block', type: 'button', on: { click: () => descartar(ses) } }, 'Cancelar sesión (sin registros)'));
+    nodos.push(h('button', { class: 'btn btn--block btn--lg', type: 'button', dataset: { terminarSesion: '' }, on: { click: () => { vaciarBorradores(); const sesCierre = sesionActual(); abrirCierre({ ctx, ses: sesCierre, alTerminar: () => { descansos.quitar(sesCierre.id); haptic('success'); render(); raiz.scrollTop = 0; } }); } } }, icono('check'), ses.cierreAnterior ? ' Guardar corrección' : esRegistroDiferido(ses) ? ' Guardar registro' : ' Terminar sesión'));
+    if (hechas === 0 && !(ses.cardio && ses.cardio.ok) && !ses.cierreAnterior) nodos.push(h('button', { class: 'btn btn--ghost btn--block', type: 'button', on: { click: () => descartar(ses) } }, 'Cancelar sesión (sin registros)'));
     return nodos;
   }
 
@@ -734,7 +764,9 @@ export function montar(raiz, ctx) {
 
   /** Día de rutina a mostrar para HOY sin sesión: el elegido en la dirección, o el programado. null = ninguno. */
   function diaElegidoHoy(datos, info) {
-    if (fecha !== hoy() || !['pendiente', 'descanso', 'movida'].includes(info.estado)) return null;
+    const hoyLibre = fecha === hoy() && ['pendiente', 'descanso', 'movida'].includes(info.estado);
+    const pasadoLibre = esPasadoRegistrable(datos) && ['perdida', 'descanso', 'movida'].includes(info.estado); // v3
+    if (!hoyLibre && !pasadoLibre) return null;
     if (rutinaEnDireccion) {
       const d = datos.rutina.dias.find((x) => x.id === rutinaEnDireccion);
       if (d) return d;
@@ -761,10 +793,13 @@ export function montar(raiz, ctx) {
         on: { click: () => { if (d.id !== seleccionadoId) elegirRutina(d.id); } },
       }, `${CORTOS_DIA[d.diaSemana]} · ${d.nombre}${sufijo}`);
     });
+    const pasado = fecha < hoy();
     return h('section', { class: 'card stack', aria: { labelledby: 'rutina-hoy-t' }, dataset: { selectorRutina: '' } },
-      h('div', null, h('h3', { class: 't-h', id: 'rutina-hoy-t' }, 'Rutina de hoy'),
-        h('p', { class: 't-small muted' }, '¿No fuiste el día que tocaba? Elige cualquier rutina: queda registrada hoy y su día original aparece como movido.')),
-      h('div', { class: 'chip-row chip-row--wrap', role: 'group', aria: { label: 'Elegir la rutina a entrenar hoy' } }, chipsRutina));
+      h('div', null, h('h3', { class: 't-h', id: 'rutina-hoy-t' }, pasado ? `Registrar el ${formatearFecha(fecha, 'corta')}` : 'Rutina de hoy'),
+        h('p', { class: 't-small muted' }, pasado
+          ? '¿Entrenaste ese día y no lo anotaste (p. ej. olvidaste el celular)? Elige la rutina que hiciste: queda registrada con esa fecha.'
+          : '¿No fuiste el día que tocaba, o hoy es día de descanso? Elige cualquier rutina: queda registrada hoy y su día original aparece como movido.')),
+      h('div', { class: 'chip-row chip-row--wrap', role: 'group', aria: { label: pasado ? 'Elegir la rutina que se hizo ese día' : 'Elegir la rutina a entrenar hoy' } }, chipsRutina));
   }
 
   function vistaPlan(datos, info) {
@@ -773,6 +808,8 @@ export function montar(raiz, ctx) {
     const ejercicios = planDe(datos, dia);
     const total = ejercicios.reduce((t, e) => t + e.series, 0);
     const esHoy = fecha === hoy();
+    const pasado = fecha < hoy() && esPasadoRegistrable(datos); // v3: registro posterior de un día pasado
+    const abierto = info.estado === 'pendiente' && (esHoy || pasado);
     nodos.push(tarjetaSesion({
       nombreDia: dia.nombre, hechas: 0, total,
       kpis: [kpi(String(total), 'Series'), kpi(String(ejercicios.length), 'Ejercicios'), kpi(dia.cardio ? `${dia.cardio.minutos} min` : '—', 'Cardio')],
@@ -785,10 +822,18 @@ export function montar(raiz, ctx) {
     if (info.estado === 'perdida') {
       nodos.push(callout({
         tipo: 'warn', icon: 'alert', titulo: 'Entrenamiento no realizado',
-        texto: recuperable ? 'Este día pasó sin entrenar. Puedes recuperar esta rutina hoy: quedará registrada con la fecha de hoy.' : 'Este día pasó sin entrenar y queda así en el historial. Para recuperar una rutina, elígela en "Rutina de hoy" el día que entrenes.',
-        hijos: recuperable ? [h('br'), h('a', { class: 'btn btn--secondary btn--sm', style: { marginTop: 'var(--sp-2)' }, dataset: { recuperarHoy: '' }, href: `${hashEntrenar(hoyF, personaId)}&hoy=1&rutina=${encodeURIComponent(dia.id)}` }, icono('play'), ' Recuperarla hoy')] : [],
+        texto: recuperable ? 'Este día pasó sin registro. Si entrenaste y no lo anotaste, regístralo con su fecha; si no, puedes recuperar la rutina hoy.' : 'Este día pasó sin registro. Si entrenaste y no lo anotaste (p. ej. olvidaste el celular), regístralo con su fecha.',
+        hijos: [h('br'), h('div', { class: 'cluster', style: { marginTop: 'var(--sp-2)' } },
+          pasado ? h('button', { class: 'btn btn--secondary btn--sm', type: 'button', dataset: { registrarPasado: '' }, on: { click: () => elegirRutina(dia.id) } }, icono('pencil'), ' Sí entrené: registrarlo') : null,
+          recuperable ? h('a', { class: 'btn btn--secondary btn--sm', dataset: { recuperarHoy: '' }, href: `${hashEntrenar(hoyF, personaId)}&hoy=1&rutina=${encodeURIComponent(dia.id)}` }, icono('play'), ' Recuperarla hoy') : null)],
       }));
-    } else if (!esHoy) nodos.push(callout({ icon: 'calendar', titulo: `Programado para el ${formatearFecha(fecha, 'corta')}`, texto: 'Podrá empezarlo ese día, o cualquier otro día desde "Rutina de hoy".' }));
+    } else if (!esHoy && !pasado) nodos.push(callout({ icon: 'calendar', titulo: `Programado para el ${formatearFecha(fecha, 'corta')}`, texto: 'Podrá empezarlo ese día, o cualquier otro día desde "Rutina de hoy".' }));
+    if (abierto && pasado) {
+      nodos.push(selectorRutina(datos, dia.id));
+      nodos.push(callout({ tipo: 'accent', icon: 'calendar', titulo: `Registro del ${formatearFecha(fecha, 'corta')}`, texto: 'La sesión quedará con esa fecha. Al registrarla, anota los pesos y repeticiones que hiciste y marca las series.' }));
+      const yaHecha = sesionMovida(datos, fecha, personaId, dia.id);
+      if (yaHecha) nodos.push(callout({ tipo: 'warn', icon: 'alert', titulo: 'Esta rutina ya se hizo esa semana', texto: `Se entrenó el ${formatearFecha(yaHecha.fecha, 'corta')}. Puede registrarla igual, o elegir otra arriba.` }));
+    }
     if (info.estado === 'pendiente' && esHoy) {
       nodos.push(selectorRutina(datos, dia.id));
       const programado = planDelDia(datos.rutina, fecha);
@@ -799,8 +844,8 @@ export function montar(raiz, ctx) {
       if (yaHecha) nodos.push(callout({ tipo: 'warn', icon: 'alert', titulo: 'Esta rutina ya se hizo esta semana', texto: `Se entrenó el ${formatearFecha(yaHecha.fecha, 'corta')}. Puede repetirla igual, o elegir otra arriba.` }));
     }
     if (dia.calentamiento) nodos.push(callout({ tipo: 'ok', icon: 'activity', titulo: 'Calentamiento', texto: dia.calentamiento }));
-    if (info.estado === 'pendiente' && esHoy) {
-      nodos.push(h('button', { class: 'btn btn--block btn--lg', type: 'button', dataset: { empezarSesion: '' }, on: { click: () => empezar(dia.id) } }, icono('play'), ' Empezar sesión'));
+    if (abierto) {
+      nodos.push(h('button', { class: 'btn btn--block btn--lg', type: 'button', dataset: { empezarSesion: '' }, on: { click: () => empezar(dia.id) } }, icono(pasado ? 'pencil' : 'play'), pasado ? ` Registrar sesión del ${formatearFecha(fecha, 'corta')}` : ' Empezar sesión'));
     }
     agrupar(ejercicios).forEach((bloque) => {
       if (bloque.tipo === 'solo') nodos.push(bloqueSimple({ datos, e: { ...bloque.item.ej, series: bloque.item.ej.series }, numero: bloque.item.numero, letra: false, modo: 'plan' }));
@@ -827,7 +872,8 @@ export function montar(raiz, ctx) {
       nombreDia: ses.nombreDia, hechas: seriesHechas(ses), total: seriesTotales(ses),
       kpis: [kpi(textoVolumen(volumenSesion(ses)), 'Volumen'), kpi(textoTiempo(c.duracionSeg), 'Duración'), kpi(String(records.length), records.length === 1 ? 'Récord' : 'Récords', records.length ? 'ok' : '')],
     }));
-    nodos.push(callout({ tipo: 'ok', icon: 'check', titulo: 'Sesión completada', texto: 'Queda guardada en el historial y es de solo lectura.' }));
+    nodos.push(callout({ tipo: 'ok', icon: 'check', titulo: 'Sesión completada', texto: 'Queda guardada en el historial. Si algo quedó mal o faltó anotar algo, puedes corregirla.',
+      hijos: [h('br'), h('button', { class: 'btn btn--secondary btn--sm', type: 'button', style: { marginTop: 'var(--sp-2)' }, dataset: { corregirSesion: '' }, on: { click: () => corregir(ses) } }, icono('pencil'), ' Corregir sesión')] }));
     for (const r of records) {
       nodos.push(h('div', { class: 'pr', role: 'status' }, h('span', { class: 'pr__icon' }, icono('trophy')),
         h('div', null, h('div', { class: 'pr__title' }, 'Nuevo récord de peso'),
@@ -858,7 +904,7 @@ export function montar(raiz, ctx) {
       texto: `Se ${m.estado === 'completada' ? 'entrenó' : 'está entrenando'} el ${formatearFecha(m.fecha, 'corta')}. Este día no cuenta como "no realizado".`,
       hijos: [h('br'), h('a', { class: 'btn btn--secondary btn--sm', style: { marginTop: 'var(--sp-2)' }, href: hashEntrenar(m.fecha, personaId) }, 'Ver esa sesión')],
     })];
-    if (fecha === hoy()) nodos.push(selectorRutina(datos, null));
+    if (fecha === hoy() || esPasadoRegistrable(datos)) nodos.push(selectorRutina(datos, null));
     return nodos;
   }
 
@@ -871,11 +917,11 @@ export function montar(raiz, ctx) {
     }
     return [estadoVacio({
       icon: 'calendar', titulo: info.estado === 'previo' ? 'Antes de empezar a usar la app' : 'Día de descanso',
-      texto: info.estado === 'previo' ? 'Este día es anterior a la fecha en que se empezó a registrar.' : fecha === hoy() ? 'Hoy no hay rutina programada: recupera, o elige abajo una rutina para entrenar hoy.' : 'Ese día no hay rutina programada.',
+      texto: info.estado === 'previo' ? 'Este día es anterior a la fecha en que se empezó a registrar.' : fecha === hoy() ? 'Hoy no hay rutina programada. Si faltaste a un día, puedes entrenar hoy esa rutina: elígela abajo.' : esPasadoRegistrable(datos) ? 'Ese día no había rutina programada. Si entrenaste, regístralo abajo.' : 'Ese día no hay rutina programada.',
       accion: siguiente
         ? h('a', { class: 'btn btn--secondary', href: hashEntrenar(siguiente.f, personaId) }, `Próximo: ${formatearFecha(siguiente.f, 'corta')} · ${siguiente.dia.nombre}`)
         : null,
-    }), ...(info.estado === 'descanso' && fecha === hoy() ? [selectorRutina(datos, null)] : [])];
+    }), ...(info.estado === 'descanso' && (fecha === hoy() || esPasadoRegistrable(datos)) ? [selectorRutina(datos, null)] : [])];
   }
 
   /* ---------- render ---------- */
