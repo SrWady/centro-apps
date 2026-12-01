@@ -27,6 +27,7 @@ button.set__sum { width: 100%; min-height: var(--tap); padding: 0; border: 0; ba
 /* Franja semanal: día no registrado y sesión en curso */
 .day--missed .day__s { border-color: var(--danger); color: var(--danger); }
 .day--missed .day__s svg { stroke-width: 3; }
+.day--moved .day__s { border-style: dashed; border-color: var(--ok); color: var(--ok); } /* v2: rutina hecha en otro día de la semana */
 .day--active .day__s { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .day--selected { background: var(--surface-3); }
 .day--today.day--selected { background: var(--accent-soft); }
@@ -96,3 +97,6 @@ body.con-descanso.con-descanso-doble .toasts { bottom: calc(var(--nav-total) + 1
 
 /* Cuadros de texto de la hoja de copia: 16 px para que Safari iOS no haga zoom al enfocarlos (F-05) */
 textarea.input--copia { font-family: var(--font-mono); font-size: var(--fs-md); }
+
+/* v2: rutina no realizada esta semana en el selector "Rutina de hoy" */
+.chip--pendiente:not([aria-pressed="true"]) { border-color: var(--warn); }
