@@ -15,7 +15,7 @@ import { segmentado, nombreDe, estadoVacio } from './comun.js';
 import { barrasAgrupadas } from './graficos.js';
 
 const SUBTITULO = { pasada: 'Semana pasada', actual: 'Semana actual', futura: 'Semana próxima' };
-const ESTADO_TEXTO = { completada: 'Completa', 'en-curso': 'En curso', perdida: 'No realizado', pendiente: 'Pendiente' };
+const ESTADO_TEXTO = { completada: 'Completa', 'en-curso': 'En curso', perdida: 'No realizado', pendiente: 'Pendiente', movida: 'Movido' };
 
 function fechaValida(f) {
   if (typeof f !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(f)) return null;
@@ -99,13 +99,13 @@ export function montar(raiz, ctx) {
     /* Lista de entrenamientos con estado por persona */
     const filas = [];
     r.dias.forEach((d, k) => {
-      const activos = ids.filter((id) => d.porPersona[id].programada);
+      const activos = ids.filter((id) => d.porPersona[id].programada || d.porPersona[id].estado === 'movida'); // v2: también el día movido
       if (!activos.length) return;
       const nombreDia = d.porPersona[activos[0]].nombreDia;
       filas.push(h('div', { class: 'daylog' },
         h('div', { class: 'daylog__d' }, h('span', { class: 't-label' }, CORTOS_DIA[k + 1]), h('b', { class: 'num' }, String(partes(d.fecha).dia))),
         h('div', { class: 'item__main' }, h('div', { class: 'item__title' }, nombreDia),
-          activos.map((id) => filaPersona(datos, d, id)))));
+          activos.map((id) => filaPersona(datos, d, id, nombreDia)))));
     });
     const lista = h('section', { class: 'card', aria: { labelledby: 'ses-t' } },
       h('h2', { class: 't-h', id: 'ses-t', style: { marginBottom: 'var(--sp-3)' } }, 'Entrenamientos'),
@@ -128,17 +128,18 @@ export function montar(raiz, ctx) {
     raiz.scrollTop = y;
   }
 
-  function filaPersona(datos, d, id) {
+  function filaPersona(datos, d, id, tituloFila) {
     const x = d.porPersona[id];
     const parcial = x.estado === 'completada' && x.seriesHechas < x.seriesPlan;
-    const clase = x.estado === 'completada' ? (parcial ? 'badge--warn' : 'badge--ok') : x.estado === 'en-curso' ? 'badge--accent' : x.estado === 'perdida' ? 'badge--danger' : '';
+    const clase = x.estado === 'completada' ? (parcial ? 'badge--warn' : 'badge--ok') : x.estado === 'en-curso' ? 'badge--accent' : x.estado === 'perdida' ? 'badge--danger' : x.estado === 'movida' ? 'badge--ok' : '';
     const detalle = x.estado === 'completada' || x.estado === 'en-curso'
       ? [x.duracionMin !== null ? `${x.duracionMin} min` : null, `${x.seriesHechas}/${x.seriesPlan} series`, textoVolumen(x.volumen), x.cardioPlanMin ? `cardio ${x.cardioMin}/${x.cardioPlanMin} min` : null].filter(Boolean).join(' · ')
-      : x.estado === 'pendiente' ? `${x.seriesPlan} series${x.cardioPlanMin ? ` · cardio ${x.cardioPlanMin} min` : ''}` : 'No se entrenó este día';
+      : x.estado === 'pendiente' ? `${x.seriesPlan} series${x.cardioPlanMin ? ` · cardio ${x.cardioPlanMin} min` : ''}`
+        : x.estado === 'movida' && x.movidaA ? `Se hizo el ${formatearFecha(x.movidaA.fecha, 'corta')}` : 'No se entrenó este día';
     return h('a', { class: 'daylog-fila', href: `#/entrenar?fecha=${d.fecha}&persona=${id}`, aria: { label: `${nombreDe(datos, id)}, ${formatearFecha(d.fecha, 'corta')}: ${parcial ? 'parcial' : ESTADO_TEXTO[x.estado]}. Abrir el día` } },
       h('div', { class: 'item__main' },
         h('div', { class: 'split' }, h('span', { class: 'item__title' }, nombreDe(datos, id)), h('span', { class: ['badge', clase] }, parcial ? 'Parcial' : ESTADO_TEXTO[x.estado])),
-        h('div', { class: 'item__sub' }, detalle)),
+        h('div', { class: 'item__sub' }, x.nombreDia && x.nombreDia !== tituloFila && x.estado !== 'movida' ? `${x.nombreDia} · ${detalle}` : detalle)), // v2: esa persona entrenó otra rutina ese día
       icono('chevron-right'));
   }
 

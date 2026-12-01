@@ -3,7 +3,9 @@
  * ejercicios con series (solo la serie activa se expande), descanso flotante con marcas de tiempo, superseries, PR con
  * confeti, sugerencia de progresión, cardio, cierre y Wake Lock.
  *
- * Reglas de producto: la sesión completada es de solo lectura y solo se entrena el mismo día de la rutina (V6).
+ * Reglas de producto: la sesión completada es de solo lectura. v2: HOY se puede entrenar cualquier día de la rutina (p. ej. la del
+ * jueves un viernes o un miércoles): se elige con los chips "Rutina de hoy" (parámetro `rutina` de la dirección) y la sesión queda
+ * registrada en la fecha en que se hizo; el día original de esa semana pasa a "movido".
  * Los temporizadores se calculan desde marcas de tiempo (iOS suspende setInterval) y mueren en desmontar().
  */
 import { h, vaciar } from '../../shared/lib/dom.js';
@@ -20,11 +22,12 @@ import {
 } from '../logica/acciones.js';
 import {
   estadoDelDia, ejercicioEfectivo, sesionAnterior, primerPendiente, siguienteFoco, descansoTrasSerie, planDelDia, grupoSuperserie, consejoDeEjercicio, serieValida,
+  sesionMovida,
 } from '../logica/sesiones.js';
 import { volumenSesion, seriesHechas, seriesTotales, recordsDeSesion, sugerirProgresion } from '../logica/calculos.js';
 import { SEIS_HORAS_MS, SEGUNDOS_AJUSTE } from '../logica/descansos.js';
 import {
-  LETRAS_DIA, NOMBRES_DIA, textoDescanso, textoMetaEjercicio, textoSeries, textoSerie, textoCardio, textoVolumen, unidadPeso, textoObjetivo,
+  LETRAS_DIA, NOMBRES_DIA, CORTOS_DIA, textoDescanso, textoMetaEjercicio, textoSeries, textoSerie, textoCardio, textoVolumen, unidadPeso, textoObjetivo,
 } from '../logica/formato.js';
 import { segmentado, crearAmbito, ejecutar, nombreDe, callout, estadoVacio, redibujarConFoco } from './comun.js';
 import { abrirCierre, textoCardioHecho } from './cierre.js';
@@ -90,6 +93,7 @@ export function montar(raiz, ctx) {
   const fechaEnDireccion = fechaValida(ctx.parametros.get('fecha')); // solo lo que la persona eligió (franja, enlace); no la que se dedujo
   const hoyElegido = ctx.parametros.get('hoy') === '1'; // la dirección lleva la fecha de HOY (se tocó el día de hoy en la franja): sigue siendo "hoy" al cambiar de persona tras la medianoche (N3-07)
   const fecha = fechaEnDireccion ?? enCursoReciente?.fecha ?? hoy();
+  const rutinaEnDireccion = ctx.parametros.get('rutina'); // v2: día de rutina elegido para entrenar hoy (si no, el programado)
 
   let foco = null; // { ejercicioId, indice }
   const borradores = new Map(); // `${ejercicioId}:${indice}` → { kg?, valor?, rir? }
@@ -187,8 +191,8 @@ export function montar(raiz, ctx) {
 
   /* ---------- acciones de la sesión ---------- */
 
-  function empezar() {
-    const r = ejecutar(ctx, iniciarSesion, { fecha, personaId });
+  function empezar(diaRutinaId) {
+    const r = ejecutar(ctx, iniciarSesion, { fecha, personaId, ...(diaRutinaId ? { diaRutinaId } : {}) });
     if (r.ok) haptic('success');
   }
 
@@ -434,7 +438,7 @@ export function montar(raiz, ctx) {
     ctx.navegar('entrenar', { fecha: fechaEnDireccion && !hoyElegido && fechaEnDireccion !== hoy() ? fechaEnDireccion : null, persona: id }, { reemplazar: true });
   }
 
-  const ETIQUETA_ESTADO = { pendiente: 'pendiente', 'en-curso': 'en curso', completada: 'completada', perdida: 'no realizado', descanso: 'descanso', previo: 'antes de empezar' };
+  const ETIQUETA_ESTADO = { pendiente: 'pendiente', 'en-curso': 'en curso', completada: 'completada', perdida: 'no realizado', movida: 'rutina movida a otro día', descanso: 'descanso', previo: 'antes de empezar' };
 
   function franja(datos) {
     const dias = diasDeSemana(inicioSemana(fecha));
@@ -442,9 +446,9 @@ export function montar(raiz, ctx) {
     return h('nav', { class: 'week', aria: { label: `Semana del ${formatearFecha(dias[0], 'dia-mes')} al ${formatearFecha(dias[6], 'dia-mes-anio')}` } },
       dias.map((f, k) => {
         const { estado } = estadoDelDia(datos, f, personaId, hoyF);
-        const programado = estado === 'pendiente' || estado === 'en-curso' || estado === 'completada' || estado === 'perdida';
+        const programado = estado === 'pendiente' || estado === 'en-curso' || estado === 'completada' || estado === 'perdida' || estado === 'movida';
         const clase = ['day', programado ? 'day--train' : 'day--rest', estado === 'completada' ? 'day--done' : '', estado === 'en-curso' ? 'day--active' : '',
-          estado === 'perdida' ? 'day--missed' : '', f === hoyF ? 'day--today' : '', f === fecha ? 'day--selected' : ''];
+          estado === 'perdida' ? 'day--missed' : '', estado === 'movida' ? 'day--moved' : '', f === hoyF ? 'day--today' : '', f === fecha ? 'day--selected' : ''];
         return h('a', {
           class: clase, href: hashEntrenar(f, personaId) + (f === hoyF ? '&hoy=1' : ''), aria: { current: f === fecha ? 'date' : null, label: `${NOMBRES_DIA[k + 1]} ${partes(f).dia}${f === hoyF ? ', hoy' : ''}: ${ETIQUETA_ESTADO[estado]}` },
         },
@@ -709,6 +713,60 @@ export function montar(raiz, ctx) {
     return dia.ejercicios.map((e) => ejercicioEfectivo(e, personaId));
   }
 
+  /* ---------- v2: elegir qué rutina entrenar hoy ---------- */
+
+  /** Fecha de esta semana en la que está programado el día de rutina `d`. */
+  const fechaProgramada = (d) => sumarDias(inicioSemana(fecha), d.diaSemana - 1);
+
+  /** Estado en esta semana de cada día de rutina, para la persona: 'hecha' | 'pendiente' | 'no-realizada' | null. */
+  function estadoRutinaEnSemana(datos, d) {
+    for (const f of diasDeSemana(inicioSemana(fecha))) {
+      const s = datos.sesiones[`ses-${f}-${personaId}`];
+      if (s && (s.estado === 'completada' || s.estado === 'en-curso') && s.diaRutinaId === d.id && f !== fecha) return { estado: 'hecha', fecha: f };
+    }
+    const f = fechaProgramada(d);
+    if (f === fecha) return null;
+    const { estado } = estadoDelDia(datos, f, personaId, hoy());
+    if (estado === 'perdida') return { estado: 'no-realizada', fecha: f };
+    if (estado === 'pendiente') return { estado: 'pendiente', fecha: f };
+    return null;
+  }
+
+  /** Día de rutina a mostrar para HOY sin sesión: el elegido en la dirección, o el programado. null = ninguno. */
+  function diaElegidoHoy(datos, info) {
+    if (fecha !== hoy() || !['pendiente', 'descanso', 'movida'].includes(info.estado)) return null;
+    if (rutinaEnDireccion) {
+      const d = datos.rutina.dias.find((x) => x.id === rutinaEnDireccion);
+      if (d) return d;
+    }
+    return info.estado === 'pendiente' ? info.dia : null;
+  }
+
+  function elegirRutina(diaId) {
+    haptic('select');
+    ctx.navegar('entrenar', { fecha, persona: personaId, rutina: diaId, ...(fecha === hoy() ? { hoy: '1' } : {}) }, { reemplazar: true });
+  }
+
+  /** Chips con todos los días de la rutina para escoger cuál entrenar hoy. */
+  function selectorRutina(datos, seleccionadoId) {
+    const dias = [...datos.rutina.dias].sort((a, b) => a.diaSemana - b.diaSemana);
+    if (!dias.length) return null;
+    const chipsRutina = dias.map((d) => {
+      const est = estadoRutinaEnSemana(datos, d);
+      const sufijo = est?.estado === 'no-realizada' ? ' · pendiente' : est?.estado === 'hecha' ? ' · ya hecha' : '';
+      const etiqueta = `${NOMBRES_DIA[d.diaSemana]}: ${d.nombre}${est?.estado === 'no-realizada' ? ', no realizada esta semana' : est?.estado === 'hecha' ? `, ya hecha el ${formatearFecha(est.fecha, 'corta')}` : ''}`;
+      return h('button', {
+        class: ['chip', est?.estado === 'no-realizada' ? 'chip--pendiente' : ''], type: 'button', dataset: { rutinaDia: d.id },
+        aria: { pressed: String(d.id === seleccionadoId), label: etiqueta },
+        on: { click: () => { if (d.id !== seleccionadoId) elegirRutina(d.id); } },
+      }, `${CORTOS_DIA[d.diaSemana]} · ${d.nombre}${sufijo}`);
+    });
+    return h('section', { class: 'card stack', aria: { labelledby: 'rutina-hoy-t' }, dataset: { selectorRutina: '' } },
+      h('div', null, h('h3', { class: 't-h', id: 'rutina-hoy-t' }, 'Rutina de hoy'),
+        h('p', { class: 't-small muted' }, '¿No fuiste el día que tocaba? Elige cualquier rutina: queda registrada hoy y su día original aparece como movido.')),
+      h('div', { class: 'chip-row chip-row--wrap', role: 'group', aria: { label: 'Elegir la rutina a entrenar hoy' } }, chipsRutina));
+  }
+
   function vistaPlan(datos, info) {
     const nodos = [];
     const dia = info.dia;
@@ -719,11 +777,30 @@ export function montar(raiz, ctx) {
       nombreDia: dia.nombre, hechas: 0, total,
       kpis: [kpi(String(total), 'Series'), kpi(String(ejercicios.length), 'Ejercicios'), kpi(dia.cardio ? `${dia.cardio.minutos} min` : '—', 'Cardio')],
     }));
-    if (info.estado === 'perdida') nodos.push(callout({ tipo: 'warn', icon: 'alert', titulo: 'Entrenamiento no realizado', texto: 'Este día pasó sin entrenar y queda así en el historial. No se puede entrenar fuera de su día.' }));
-    else if (!esHoy) nodos.push(callout({ icon: 'calendar', titulo: `Programado para el ${formatearFecha(fecha, 'corta')}`, texto: 'Podrá empezarlo ese día.' }));
+    const hoyF = hoy();
+    // v2: un día de esta semana que pasó sin entrenar se puede recuperar hoy (si hoy no hay sesión iniciada).
+    const sesionHoy = tienda.datos().sesiones[`ses-${hoyF}-${personaId}`];
+    const hoyLibre = !sesionHoy || sesionHoy.estado === 'sin-iniciar';
+    const recuperable = info.estado === 'perdida' && inicioSemana(fecha) === inicioSemana(hoyF) && hoyLibre && datos.rutina.dias.some((d) => d.id === dia.id);
+    if (info.estado === 'perdida') {
+      nodos.push(callout({
+        tipo: 'warn', icon: 'alert', titulo: 'Entrenamiento no realizado',
+        texto: recuperable ? 'Este día pasó sin entrenar. Puedes recuperar esta rutina hoy: quedará registrada con la fecha de hoy.' : 'Este día pasó sin entrenar y queda así en el historial. Para recuperar una rutina, elígela en "Rutina de hoy" el día que entrenes.',
+        hijos: recuperable ? [h('br'), h('a', { class: 'btn btn--secondary btn--sm', style: { marginTop: 'var(--sp-2)' }, dataset: { recuperarHoy: '' }, href: `${hashEntrenar(hoyF, personaId)}&hoy=1&rutina=${encodeURIComponent(dia.id)}` }, icono('play'), ' Recuperarla hoy')] : [],
+      }));
+    } else if (!esHoy) nodos.push(callout({ icon: 'calendar', titulo: `Programado para el ${formatearFecha(fecha, 'corta')}`, texto: 'Podrá empezarlo ese día, o cualquier otro día desde "Rutina de hoy".' }));
+    if (info.estado === 'pendiente' && esHoy) {
+      nodos.push(selectorRutina(datos, dia.id));
+      const programado = planDelDia(datos.rutina, fecha);
+      if (!programado || programado.id !== dia.id) {
+        nodos.push(callout({ tipo: 'accent', icon: 'info', titulo: `Rutina del ${NOMBRES_DIA[dia.diaSemana].toLowerCase()} en otro día`, texto: `Se registrará hoy, ${formatearFecha(fecha, 'corta')}.${programado ? ` Lo de hoy (${programado.nombre}) lo puede hacer otro día eligiéndolo en "Rutina de hoy".` : ''}` }));
+      }
+      const yaHecha = sesionMovida(datos, fecha, personaId, dia.id);
+      if (yaHecha) nodos.push(callout({ tipo: 'warn', icon: 'alert', titulo: 'Esta rutina ya se hizo esta semana', texto: `Se entrenó el ${formatearFecha(yaHecha.fecha, 'corta')}. Puede repetirla igual, o elegir otra arriba.` }));
+    }
     if (dia.calentamiento) nodos.push(callout({ tipo: 'ok', icon: 'activity', titulo: 'Calentamiento', texto: dia.calentamiento }));
     if (info.estado === 'pendiente' && esHoy) {
-      nodos.push(h('button', { class: 'btn btn--block btn--lg', type: 'button', dataset: { empezarSesion: '' }, on: { click: empezar } }, icono('play'), ' Empezar sesión'));
+      nodos.push(h('button', { class: 'btn btn--block btn--lg', type: 'button', dataset: { empezarSesion: '' }, on: { click: () => empezar(dia.id) } }, icono('play'), ' Empezar sesión'));
     }
     agrupar(ejercicios).forEach((bloque) => {
       if (bloque.tipo === 'solo') nodos.push(bloqueSimple({ datos, e: { ...bloque.item.ej, series: bloque.item.ej.series }, numero: bloque.item.numero, letra: false, modo: 'plan' }));
@@ -773,6 +850,18 @@ export function montar(raiz, ctx) {
     return nodos;
   }
 
+  /** v2: la rutina de este día se hizo en otra fecha de la misma semana. */
+  function vistaMovida(datos, info) {
+    const m = info.movidaA;
+    const nodos = [callout({
+      tipo: 'ok', icon: 'check', titulo: `${info.dia ? info.dia.nombre : m.nombreDia}: rutina movida`,
+      texto: `Se ${m.estado === 'completada' ? 'entrenó' : 'está entrenando'} el ${formatearFecha(m.fecha, 'corta')}. Este día no cuenta como "no realizado".`,
+      hijos: [h('br'), h('a', { class: 'btn btn--secondary btn--sm', style: { marginTop: 'var(--sp-2)' }, href: hashEntrenar(m.fecha, personaId) }, 'Ver esa sesión')],
+    })];
+    if (fecha === hoy()) nodos.push(selectorRutina(datos, null));
+    return nodos;
+  }
+
   function vistaDescanso(datos, info) {
     let siguiente = null;
     for (let k = 1; k <= 7 && !siguiente; k += 1) {
@@ -782,11 +871,11 @@ export function montar(raiz, ctx) {
     }
     return [estadoVacio({
       icon: 'calendar', titulo: info.estado === 'previo' ? 'Antes de empezar a usar la app' : 'Día de descanso',
-      texto: info.estado === 'previo' ? 'Este día es anterior a la fecha en que se empezó a registrar.' : 'Hoy no hay rutina programada: recupera.',
+      texto: info.estado === 'previo' ? 'Este día es anterior a la fecha en que se empezó a registrar.' : fecha === hoy() ? 'Hoy no hay rutina programada: recupera, o elige abajo una rutina para entrenar hoy.' : 'Ese día no hay rutina programada.',
       accion: siguiente
         ? h('a', { class: 'btn btn--secondary', href: hashEntrenar(siguiente.f, personaId) }, `Próximo: ${formatearFecha(siguiente.f, 'corta')} · ${siguiente.dia.nombre}`)
         : null,
-    })];
+    }), ...(info.estado === 'descanso' && fecha === hoy() ? [selectorRutina(datos, null)] : [])];
   }
 
   /* ---------- render ---------- */
@@ -801,8 +890,11 @@ export function montar(raiz, ctx) {
     shell.relleno(info.estado === 'en-curso');
     tiempoEl = null;
     let contenido;
+    const elegido = diaElegidoHoy(datos, info);
     if (info.estado === 'en-curso') contenido = vistaEnCurso(datos, info.sesion);
     else if (info.estado === 'completada') contenido = vistaCompletada(datos, info.sesion);
+    else if (elegido) contenido = vistaPlan(datos, { estado: 'pendiente', sesion: null, dia: elegido });
+    else if (info.estado === 'movida') contenido = vistaMovida(datos, info);
     else if (info.estado === 'pendiente' || (info.estado === 'perdida' && info.dia)) contenido = vistaPlan(datos, info);
     else if (info.estado === 'perdida') contenido = [callout({ tipo: 'warn', icon: 'alert', titulo: 'Entrenamiento no realizado', texto: `${info.sesion?.nombreDia ?? 'Entrenamiento'}: este día pasó sin entrenar.` })];
     else contenido = vistaDescanso(datos, info);
